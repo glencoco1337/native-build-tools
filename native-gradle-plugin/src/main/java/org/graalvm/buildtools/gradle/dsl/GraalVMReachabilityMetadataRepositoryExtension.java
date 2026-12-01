@@ -61,6 +61,15 @@ public interface GraalVMReachabilityMetadataRepositoryExtension {
     Property<Boolean> getEnabled();
 
     /**
+     * Modules whose compatibility options should still be passed to Native Image after their JDK support ends.
+     * Modules use the {@code groupId:artifactId} syntax. The special value {@code all} enables every compatibility
+     * option.
+     *
+     * @return the compatibility selectors property
+     */
+    SetProperty<String> getCompatibility();
+
+    /**
      * A URI pointing to a GraalVM reachability metadata repository. This must
      * either be a local file or a remote URI. In case of remote
      * files, only zip or tarballs are supported.

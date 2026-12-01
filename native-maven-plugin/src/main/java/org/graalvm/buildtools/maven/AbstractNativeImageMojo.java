@@ -306,6 +306,8 @@ public abstract class AbstractNativeImageMojo extends AbstractNativeMojo {
             cliArgs.addAll(layerUseArgs);
         }
 
+        cliArgs.addAll(selectedMetadataCompatibilityArgs());
+
         if (buildArgs != null && !buildArgs.isEmpty()) {
             cliArgs.addAll(processBuildArgs(buildArgs));
         }
@@ -380,6 +382,47 @@ public abstract class AbstractNativeImageMojo extends AbstractNativeMojo {
         Path executable = NativeImageConfigurationUtils.getNativeImageSupportingToolchain(
                 logger, toolchainManager, session, enforceToolchain);
         return NativeImageUtils.isGraalVMVersionAtLeast(getVersionInformation(logger, executable), 25, 1);
+    }
+
+    protected List<String> selectedMetadataCompatibilityArgs() throws MojoExecutionException {
+        if (metadataRepositoryConfigurations.stream().noneMatch(configuration -> configuration.getCompatibility().isPresent())) {
+            return Collections.emptyList();
+        }
+
+        int nativeImageJdk = getNativeImageMajorVersion();
+        LinkedHashSet<String> selectors = new LinkedHashSet<>();
+        if (metadataRepositoryConfiguration != null && metadataRepositoryConfiguration.getCompatibility() != null) {
+            selectors.addAll(metadataRepositoryConfiguration.getCompatibility());
+        }
+        if (metadataRepositoryCompatibility != null) {
+            Arrays.stream(metadataRepositoryCompatibility.split(","))
+                    .map(String::trim)
+                    .filter(selector -> !selector.isEmpty())
+                    .forEach(selectors::add);
+        }
+        boolean enableAll = selectors.contains("all");
+
+        LinkedHashSet<String> selectedArgs = new LinkedHashSet<>();
+        List<String> skippedModules = new ArrayList<>();
+        for (var configuration : metadataRepositoryConfigurations) {
+            configuration.getCompatibility().ifPresent(compatibility -> {
+                String module = configuration.getGroupId() + ":" + configuration.getArtifactId();
+                if (compatibility.isEnabledFor(nativeImageJdk, enableAll || selectors.contains(module))) {
+                    selectedArgs.addAll(compatibility.getArgs());
+                } else {
+                    skippedModules.add(module);
+                }
+            });
+        }
+
+        if (!skippedModules.isEmpty()) {
+            logger.warn("Compatibility options from the reachability metadata repository were not applied for " +
+                    String.join(", ", skippedModules) + ". Use -DmetadataRepositoryCompatibility=" +
+                    String.join(",", skippedModules) + " to enable those modules, or " +
+                    "-DmetadataRepositoryCompatibility=all to enable all expired compatibility options.");
+        }
+
+        return new ArrayList<>(selectedArgs);
     }
 
     static List<String> processBuildArgs(List<String> buildArgs) {

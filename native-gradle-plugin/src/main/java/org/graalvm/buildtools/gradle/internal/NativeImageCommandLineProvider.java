@@ -47,6 +47,7 @@ import org.graalvm.buildtools.model.resources.NativeImageFlags;
 import org.graalvm.buildtools.utils.ArtifactSelection;
 import org.graalvm.buildtools.utils.NativeImageLayerArguments;
 import org.graalvm.buildtools.utils.NativeImageUtils;
+import org.graalvm.reachability.CompatibilityConfiguration;
 import org.gradle.api.Transformer;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.FileSystemLocation;
@@ -65,7 +66,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -217,6 +220,7 @@ public class NativeImageCommandLineProvider implements CommandLineArgumentProvid
                 cliArgs.add("--pgo=" + profile);
             }
         }
+        cliArgs.addAll(selectMetadataRepositoryCompatibilityArgs(options, majorJDKVersion.get()));
         cliArgs.addAll(options.getBuildArgs().get());
 
         List<String> actualCliArgs;
@@ -232,6 +236,28 @@ public class NativeImageCommandLineProvider implements CommandLineArgumentProvid
             actualCliArgs.add(options.getMainClass().get());
         }
         return Collections.unmodifiableList(actualCliArgs);
+    }
+
+    private static List<String> selectMetadataRepositoryCompatibilityArgs(NativeImageOptions options, int javaVersion) {
+        Set<String> selectors = options.getMetadataRepositoryCompatibilitySelectors().getOrElse(Collections.emptySet());
+        boolean enableAll = selectors.contains("all");
+        LinkedHashSet<String> selectedArgs = new LinkedHashSet<>();
+        List<String> skippedModules = new ArrayList<>();
+        for (Map.Entry<String, CompatibilityConfiguration> entry : options.getMetadataRepositoryCompatibility().get().entrySet()) {
+            CompatibilityConfiguration compatibility = entry.getValue();
+            if (compatibility.isEnabledFor(javaVersion, enableAll || selectors.contains(entry.getKey()))) {
+                selectedArgs.addAll(compatibility.getArgs());
+            } else {
+                skippedModules.add(entry.getKey());
+            }
+        }
+        if (!skippedModules.isEmpty()) {
+            LOGGER.warn("Compatibility options from the reachability metadata repository were not applied for {}. " +
+                            "Set -Porg.graalvm.buildtools.metadataRepository.compatibility={} to enable those modules, " +
+                            "or use -Porg.graalvm.buildtools.metadataRepository.compatibility=all to enable all expired compatibility options.",
+                    String.join(", ", skippedModules), String.join(",", skippedModules));
+        }
+        return new ArrayList<>(selectedArgs);
     }
 
     /**

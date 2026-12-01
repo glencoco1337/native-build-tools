@@ -45,11 +45,97 @@ import org.graalvm.buildtools.gradle.NativeImagePlugin
 import org.graalvm.buildtools.gradle.dsl.GraalVMExtension
 import org.graalvm.buildtools.gradle.internal.NativeImageCommandLineProvider
 import org.graalvm.buildtools.model.resources.NativeImageFlags
+import org.graalvm.reachability.CompatibilityConfiguration
 import org.gradle.api.plugins.ApplicationPlugin
 import spock.lang.Issue
 
 // Protects Gradle native-image argument construction for special image modes. §FS-native-invocation.3.
 class NativeImageCommandLineProviderTest extends AbstractPluginTest {
+    def "places repository compatibility arguments before explicit build arguments"() {
+        given:
+        def project = newProject()
+        project.plugins.apply(ApplicationPlugin)
+        project.plugins.apply(NativeImagePlugin)
+        def options = project.extensions.getByType(GraalVMExtension).binaries.getByName("main")
+        options.buildArgs("--initialize-at-run-time=com.example.UserChoice")
+        options.excludeConfigArgs.set([])
+        options.configurationFileDirectories.setFrom([])
+        options.metadataRepositoryCompatibility.put(
+                "com.example:library",
+                new CompatibilityConfiguration(29, ["--initialize-at-build-time=com.example.RepositoryCompatibility"])
+        )
+
+        when:
+        def args = new NativeImageCommandLineProvider(
+                project.provider { options },
+                project.provider { "main" },
+                project.provider { testDirectory.toString() },
+                project.provider { testDirectory.toString() },
+                project.objects.fileProperty(),
+                project.provider { false },
+                project.provider { 25 },
+                project.provider { false },
+                project.provider { false }
+        ).asArguments()
+
+        then:
+        args.indexOf("--initialize-at-build-time=com.example.RepositoryCompatibility") <
+                args.indexOf("--initialize-at-run-time=com.example.UserChoice")
+    }
+
+    def "repository compatibility options are #label on JDK #jdk"() {
+        given:
+        def compatibility = new CompatibilityConfiguration(29, ["--option"])
+
+        expect:
+        compatibility.isEnabledFor(jdk, explicitlyEnabled) == expected
+
+        where:
+        label                     | jdk | explicitlyEnabled | expected
+        "automatic before end"    | 28  | false             | true
+        "disabled at end"         | 29  | false             | false
+        "restored at end"         | 29  | true              | true
+    }
+
+    def "repository compatibility selector #selectorDescription applies expired options: #expected"() {
+        given:
+        def project = newProject()
+        project.plugins.apply(ApplicationPlugin)
+        project.plugins.apply(NativeImagePlugin)
+        def options = project.extensions.getByType(GraalVMExtension).binaries.getByName("main")
+        def argument = "--initialize-at-build-time=com.example.RepositoryCompatibility"
+        options.excludeConfigArgs.set([])
+        options.configurationFileDirectories.setFrom([])
+        options.metadataRepositoryCompatibility.put(
+                "com.example:library",
+                new CompatibilityConfiguration(29, [argument])
+        )
+        options.metadataRepositoryCompatibilitySelectors.set(selectors)
+
+        when:
+        def args = new NativeImageCommandLineProvider(
+                project.provider { options },
+                project.provider { "main" },
+                project.provider { testDirectory.toString() },
+                project.provider { testDirectory.toString() },
+                project.objects.fileProperty(),
+                project.provider { false },
+                project.provider { 29 },
+                project.provider { false },
+                project.provider { false }
+        ).asArguments()
+
+        then:
+        args.contains(argument) == expected
+
+        where:
+        selectorDescription | selectors                       | expected
+        "none"              | []                              | false
+        "matching package"  | ["com.example:library"]         | true
+        "different package" | ["com.example:other"]           | false
+        "all macro"         | ["all"]                         | true
+    }
+
     @Issue("https://github.com/graalvm/native-build-tools/issues/668")
     def "does not wrap system property values in quotes"() {
         given:

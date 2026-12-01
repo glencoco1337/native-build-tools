@@ -9,9 +9,12 @@ import org.apache.maven.artifact.handler.DefaultArtifactHandler
 import org.apache.maven.project.MavenProject
 import org.codehaus.plexus.logging.Logger
 import org.eclipse.aether.resolution.ArtifactRequest
+import org.graalvm.buildtools.maven.config.MetadataRepositoryConfiguration
 import org.graalvm.buildtools.maven.config.UseLayerConfiguration
 import org.graalvm.buildtools.model.resources.NativeImageFlags
 import org.graalvm.buildtools.utils.NativeImageLayerRuntime
+import org.graalvm.reachability.CompatibilityConfiguration
+import org.graalvm.reachability.DirectoryConfiguration
 import spock.lang.Issue
 import spock.lang.Specification
 import spock.lang.TempDir
@@ -23,6 +26,72 @@ import java.nio.file.Path
 class AbstractNativeImageMojoTest extends Specification {
     @TempDir
     Path testDirectory
+
+    def "applies repository compatibility options before their JDK support end"() {
+        given:
+        def argument = "--initialize-at-build-time=com.example.Legacy"
+        def mojo = newMojo([])
+        mojo.imageClasspath.add(testDirectory.resolve("application.jar"))
+        mojo.nativeImageMajorVersion = 28
+        mojo.metadataRepositoryConfigurations.add(new DirectoryConfiguration(
+                "com.example", "library", "1.0", testDirectory, false,
+                new CompatibilityConfiguration(29, [argument])))
+
+        expect:
+        mojo.getBuildArgs().contains(argument)
+    }
+
+    def "requires explicit opt-in when repository compatibility JDK support ends"() {
+        given:
+        def argument = "--initialize-at-build-time=com.example.Legacy"
+        def logger = Mock(Logger)
+        def mojo = newMojo([])
+        mojo.logger = logger
+        mojo.imageClasspath.add(testDirectory.resolve("application.jar"))
+        mojo.nativeImageMajorVersion = 29
+        mojo.metadataRepositoryConfigurations.add(new DirectoryConfiguration(
+                "com.example", "library", "1.0", testDirectory, false,
+                new CompatibilityConfiguration(29, [argument])))
+
+        when:
+        def args = mojo.getBuildArgs()
+
+        then:
+        !args.contains(argument)
+        1 * logger.warn({ it.contains("-DmetadataRepositoryCompatibility=com.example:library") &&
+                it.contains("-DmetadataRepositoryCompatibility=all") })
+    }
+
+    def "explicit opt-in restores repository compatibility options when support ends"() {
+        given:
+        def argument = "--initialize-at-build-time=com.example.Legacy"
+        def mojo = newMojo([])
+        mojo.imageClasspath.add(testDirectory.resolve("application.jar"))
+        mojo.nativeImageMajorVersion = 29
+        mojo.metadataRepositoryConfiguration = new MetadataRepositoryConfiguration()
+        mojo.metadataRepositoryConfiguration.compatibility = ["com.example:library"]
+        mojo.metadataRepositoryConfigurations.add(new DirectoryConfiguration(
+                "com.example", "library", "1.0", testDirectory, false,
+                new CompatibilityConfiguration(29, [argument])))
+
+        expect:
+        mojo.getBuildArgs().contains(argument)
+    }
+
+    def "all macro restores every expired repository compatibility option"() {
+        given:
+        def argument = "--initialize-at-build-time=com.example.Legacy"
+        def mojo = newMojo([])
+        mojo.imageClasspath.add(testDirectory.resolve("application.jar"))
+        mojo.nativeImageMajorVersion = 29
+        mojo.metadataRepositoryCompatibility = "all"
+        mojo.metadataRepositoryConfigurations.add(new DirectoryConfiguration(
+                "com.example", "library", "1.0", testDirectory, false,
+                new CompatibilityConfiguration(29, [argument])))
+
+        expect:
+        mojo.getBuildArgs().contains(argument)
+    }
 
     // Protects the deprecated Maven fallback parameter surface. §FS-config-model.1.
     @Issue("https://github.com/graalvm/native-build-tools/issues/991")
